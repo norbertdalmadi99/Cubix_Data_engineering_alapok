@@ -81,7 +81,7 @@ def upload_to_s3(data: Dict, folder: str, filename: str) -> None:
         )
         print(f"Uploaded {filename} to S3.")
     except Exception as e:
-        print(f"Error uploading {filename} to S3: {e}")
+        raise RuntimeError(f"Error uploading {filename} to S3: {e}") from e
 
 
 def lambda_handler(event, context):
