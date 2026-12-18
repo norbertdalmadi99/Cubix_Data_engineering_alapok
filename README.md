@@ -43,7 +43,6 @@ Each trip is checked against the following rules. Failing rows are written to `r
 |---|---|
 | `non_positive_time_or_distance` | trip seconds or miles ≤ 0 |
 | `end_before_start` | trip end earlier than trip start |
-| `duplicate_trip_id` | trip ID already seen that day |
 | `total_mismatch` | total ≠ fare + tips + tolls + extras (±0.50 surcharge allowed) |
 | `unrealistic_speed` | average speed > 80 mph |
 
@@ -83,6 +82,5 @@ Python, pandas, AWS Lambda, S3, Glue, Athena, SNS
 ## Roadmap
 
 - Parquet storage with partitioning (`year=/month=`)
-- `trip_date` column for direct joins with `dim_date`
 - Dashboard (QuickSight / Grafana)
 - Infrastructure as Code
