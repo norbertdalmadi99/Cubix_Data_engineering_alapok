@@ -1,6 +1,6 @@
 from io import StringIO
 import json
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 import pandas as pd
 
@@ -45,17 +45,18 @@ def transform_weather(weather_data: Dict) -> pd.DataFrame:
     return weather_df
 
 
-def transform_taxi(raw_taxi_data: List[Dict]) -> pd.DataFrame:
+def transform_taxi(raw_taxi_data: List[Dict]) -> Tuple[pd.DataFrame, pd.DataFrame]:
     """Perform transformations on the taxi data.
 
     1. Drop Selected columns.
     2. Drop NULL values accross all columns.
     3. Rename selected columns
     4. Create "datetime_for_weather" helper column (for dim_weather join)
+    5. Defining the data types then making the conversion.
+    6. Returning the clean and the rejected dataframe with reason.
 
     :param raw_taxi_data:  The json file holding the daily taxi trips.
-    :raises TypeError:     When taxi_trips parameter is not a valid pandas DataFrame.
-    :return:               Transformed taxi trips DataFrame.
+    :return:               Transformed taxi trips DataFrame and rejected trips DataFrame.
     """
 
     taxi_trips = pd.DataFrame(raw_taxi_data)
@@ -68,8 +69,60 @@ def transform_taxi(raw_taxi_data: List[Dict]) -> pd.DataFrame:
 
     taxi_trips["trip_start_timestamp"] = pd.to_datetime(taxi_trips["trip_start_timestamp"])
     taxi_trips["datetime_for_weather"] = taxi_trips["trip_start_timestamp"].dt.floor("h")
-    
-    return taxi_trips
+
+    data_types = {
+    "trip_end_timestamp": "datetime64[ns]",
+    "trip_seconds": "Int32",
+    "trip_miles": "float",
+    "pickup_community_id" : "Int8",
+    "dropoff_community_id": "Int8",
+    "fare": "float",
+    "tips": "float",
+    "tolls": "float",
+    "extras": "float",
+    "trip_total": "float",
+    "pickup_centroid_latitude": "float",
+    "pickup_centroid_longitude": "float",
+    "dropoff_centroid_latitude": "float",
+    "dropoff_centroid_longitude": "float",
+    }
+
+    taxi_trips = taxi_trips.astype(data_types)
+
+    clean_taxi_trips, rejected_taxi_trips = _clean_trips(taxi_trips)
+
+    return clean_taxi_trips, rejected_taxi_trips
+
+
+def _clean_trips(trips_df: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Defining filters for the data and filtering out un-needed data.
+       Saving the clean and the rejected data into 2 different dataframes.
+
+    """
+
+    masks = {
+        "non_positive_time_or_distance": (trips_df["trip_seconds"] <= 0) | (trips_df["trip_miles"] <= 0),
+        "end_before_start": trips_df["trip_end_timestamp"] < trips_df["trip_start_timestamp"],
+        "duplicate_trip_id": trips_df["trip_id"].duplicated(keep="first"),
+        "total_mismatch": (
+        ((trips_df["trip_total"] - (trips_df["fare"] + trips_df["tips"].fillna(0) + trips_df["tolls"].fillna(0) + trips_df["extras"].fillna(0))).abs() > 0.01)
+        & ((trips_df["trip_total"] - (trips_df["fare"] + trips_df["tips"].fillna(0) + trips_df["tolls"].fillna(0) + trips_df["extras"].fillna(0)) - 0.5).abs() > 0.01)
+        ),
+        "unrealistic_speed": (trips_df["trip_seconds"] > 0) & ((trips_df["trip_miles"] / (trips_df["trip_seconds"] / 3600)) > 80),
+    }
+
+    reason = pd.Series(pd.NA, index=trips_df.index, dtype="object")
+
+    for rule, mask in masks.items():
+        to_fill = mask & reason.isna()    
+        reason[to_fill] = rule          
+
+    bad = reason.notna()                      
+    clean_df = trips_df[~bad].copy()                
+    rejected_df = trips_df[bad].copy()                  
+    rejected_df["reject_reason"] = reason[bad]   
+
+    return clean_df, rejected_df
 
 
 def update_dim_company_payment_type(taxi_trips: pd.DataFrame, dim_df: pd.DataFrame, id_col: str, value_col: str) -> pd.DataFrame:
@@ -173,27 +226,35 @@ def upload_and_archive_on_s3(s3, dataframe: pd.DataFrame, bucket: str, file_type
     Workflow:
         1. Uploads the transformed DataFrame to it's transformed folder with a data-based filename.
         2. Moves the original raw file from to_processed to processed
+            if the file type is taxi_rejected then we skip the moving, because the moving has already happened with the cleaned data.
 
     :param s3:          S3 client.
     :param dataframe:   Transformed DataFrame to upload.
     :param bucket:      S3 bucket name.
-    :param file_type:   Type of data: "taxi" or "weather"
+    :param file_type:   Type of data: "taxi_clean", "taxi_reject" or "weather"
     """
     match file_type:
-        case "taxi":
+        case "taxi_clean":
             formatted_date = dataframe["datetime_for_weather"].dt.strftime("%Y-%m-%d").iloc[0]
-            transoformed_key = f"transformed_data/fact_taxi_trips/taxi_{formatted_date}.csv"
+            transoformed_key = f"transformed_data/fact_taxi_trips/cleaned_data/taxi_{formatted_date}.csv"
+        case "taxi_reject":
+            formatted_date = dataframe["datetime_for_weather"].dt.strftime("%Y-%m-%d").iloc[0]
+            transoformed_key = f"transformed_data/fact_taxi_trips/rejected_data/taxi_{formatted_date}.csv"
         case "weather":
             formatted_date = dataframe["datetime"].dt.strftime("%Y-%m-%d").iloc[0]
             transoformed_key = f"transformed_data/dim_weather/weather_{formatted_date}.csv"
         case _:
-            raise ValueError("file_type must be either taxi or weather")
+            raise ValueError("file_type must be either taxi_clean, taxi_reject or weather")
 
     # 1. Upload transofmred data
     _upload_dataframe_to_s3(s3, bucket, dataframe, transoformed_key)
 
     # 2. Move raw file to archive
-    source_key = f"raw_data/to_processed/{file_type}/{file_type}_{formatted_date}.json"
-    target_key = f"raw_data/processed/{file_type}/{file_type}_{formatted_date}.json"
+    if file_type != "taxi_reject":
+        
+        folder_type = file_type.split('_')[0]
+        source_key = f"raw_data/to_processed/{folder_type}/{folder_type}_{formatted_date}.json"
+        target_key = f"raw_data/processed/{folder_type}/{folder_type}_{formatted_date}.json"
 
-    _move_file_on_s3(s3, bucket, source_key, target_key)
+        _move_file_on_s3(s3, bucket, source_key, target_key)
+

@@ -38,25 +38,26 @@ def lambda_handler(event, context):
             dim_payment_type = read_file_from_s3(s3, BUCKET, DIM_PAYMENT_TYPE_FILE_PATH, "csv")
             dim_company = read_file_from_s3(s3, BUCKET, DIM_COMPANY_FILE_PATH, "csv")
 
-            # 2.4 Doing the transformation on the fact_taxi_trips.
+            # 2.4 Doing the transformation on the fact_taxi_trips. Separating the result into 2 different dataframes.
             # For any further info check the function itself.
-            fact_taxi_trips = transform_taxi(taxi_raw_content)
+            fact_taxi_trips_clean, fact_taxi_trips_rejected = transform_taxi(taxi_raw_content)
 
             # 2.5 Updating the existing dim_payment_types and dim_company 
             # if on the checked day there is new data record for these dim tables.
-            dim_payment_type_updated = update_dim_company_payment_type(fact_taxi_trips, dim_payment_type, "payment_type_id", "payment_type")
-            dim_company_updated = update_dim_company_payment_type(fact_taxi_trips, dim_company, "company_id", "company")
+            dim_payment_type_updated = update_dim_company_payment_type(fact_taxi_trips_clean, dim_payment_type, "payment_type_id", "payment_type")
+            dim_company_updated = update_dim_company_payment_type(fact_taxi_trips_clean, dim_company, "company_id", "company")
             
             # 2.6 Updating the transformed and cleaned fact_taxi_trips_updated data with the new data from the dim tables.
-            fact_taxi_trips_updated = update_fact_taxi_trips_with_dim_data(fact_taxi_trips, dim_payment_type_updated, dim_company_updated)
+            fact_taxi_trips_updated = update_fact_taxi_trips_with_dim_data(fact_taxi_trips_clean, dim_payment_type_updated, dim_company_updated)
 
             # 2.7 Uploading the new dim tables to the specified folder and moving the previous ones to archive.
             upload_dim_to_s3(s3, BUCKET, "payment_type", dim_payment_type_updated)
             upload_dim_to_s3(s3, BUCKET, "company", dim_company_updated)
 
-            # 2.8 Uploading the fact_taxi_trips_updated to the specified folder.
+            # 2.8 Uploading the fact_taxi_trips_updated, fact_taxi_trips_rejected to the specified folder.
             # Moving the old data from to_processed to processed folder.
-            upload_and_archive_on_s3(s3, fact_taxi_trips_updated, BUCKET, "taxi")
+            upload_and_archive_on_s3(s3, fact_taxi_trips_updated, BUCKET, "taxi_clean")
+            upload_and_archive_on_s3(s3, fact_taxi_trips_rejected, BUCKET, "taxi_reject")
 
 
     #Weather transformation
