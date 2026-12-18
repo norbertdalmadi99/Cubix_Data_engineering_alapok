@@ -2,8 +2,6 @@
 
 Serverless batch pipeline on AWS that ingests daily Chicago taxi trips and hourly weather data, validates them, and loads them into a star schema queryable with Athena.
 
-Built as part of the Cubix Institute Data Engineering course.
-
 ## Architecture
 
 ```mermaid
